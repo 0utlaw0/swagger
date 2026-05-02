@@ -1,0 +1,628 @@
+openapi: 3.0.3
+info:
+  title: LikiUA — Catalog Service API
+  description: |
+    API для управління каталогом ліків системи LikiUA.
+    Надає можливості пошуку, фільтрації та перегляду товарів.
+    Публічний доступ без авторизації для GET-запитів.
+
+    ## API Design Guidelines
+
+    This API follows the LikiUA API Design Guidelines:
+
+    **1. Загальний підхід**
+    - REST-стиль: CRUD операції через стандартні HTTP-методи
+    - Базовий URL: `https://api.likiua.com/v1`
+    - Формат даних: JSON (`Content-Type: application/json`)
+    - Аутентифікація: Bearer Token (JWT) у заголовку `Authorization`
+
+    **2. Організація API та Ресурси**
+    - Ресурси як іменники: `/products`, `/categories`
+    - Множина для колекцій: `/products` (список), `/products/{product_id}` (конкретний)
+    - snake_case для параметрів та полів: `product_id`, `category_id`, `in_stock`, `created_at`
+    - Ієрархія ресурсів: `/categories/{category_id}/products`
+
+    **3. HTTP Методи**
+    - `GET` — отримання ресурсу/списку
+    - `POST` — створення ресурсу
+    - `PUT` — повне оновлення ресурсу
+    - `PATCH` — часткове оновлення ресурсу
+    - `DELETE` — видалення ресурсу
+
+    **4. Параметри запитів**
+    - Пагінація: `page`, `page_size` (max 100)
+    - Фільтрація: query параметри (`?category_id=5&in_stock=true`)
+    - Сортування: `sort_by` (зростання), `sort_order` (спадання)
+    - Пошук: `q=text` (повнотекстовий пошук)
+
+    **5. Формат відповідей**
+    - Успіх: `{"data": {...}, "pagination": {...}}`
+    - Помилка: `{"type": "uri", "title": "...", "status": 4xx, "detail": "...", "request_id": "..."}`
+
+    **6. HTTP Статус-коди**
+    - `200 OK` — успішне виконання
+    - `201 Created` — ресурс створено
+    - `204 No Content` — успішне видалення
+    - `400 Bad Request` — помилка валідації
+    - `401 Unauthorized` — відсутня аутентифікація
+    - `403 Forbidden` — недостатньо прав
+    - `404 Not Found` — ресурс не знайдено
+    - `429 Too Many Requests` — перевищено ліміт
+    - `500 Internal Server Error` — помилка сервера
+
+    **7. Версіонування**
+    - Версія в URL: `/v1/`, `/v2/`
+
+  version: v1
+  contact:
+    name: LikiUA API Team
+    email: api@likiua.com
+
+servers:
+  - url: https://api.likiua.com/v1
+    description: Production server
+  - url: https://staging-api.likiua.com/v1
+    description: Staging server
+
+tags:
+  - name: products
+    description: Управління товарами (ліками)
+  - name: categories
+    description: Категорії товарів
+
+paths:
+  /products:
+    get:
+      tags: [products]
+      summary: Отримати список товарів
+      description: |
+        Повертає paginated список товарів із можливістю фільтрації
+        та сортування. Доступний без авторизації.
+      operationId: listProducts
+      parameters:
+        - name: page
+          in: query
+          description: Номер сторінки (починаючи з 1)
+          schema:
+            type: integer
+            default: 1
+            minimum: 1
+        - name: page_size
+          in: query
+          description: Кількість товарів на сторінці
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: sort_by
+          in: query
+          description: Поле для сортування
+          schema:
+            type: string
+            enum: [name, price, created_at]
+            default: name
+        - name: sort_order
+          in: query
+          description: Напрямок сортування
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+        - name: category_id
+          in: query
+          description: Фільтр за категорією
+          schema:
+            type: integer
+        - name: min_price
+          in: query
+          description: Мінімальна ціна в копійках
+          schema:
+            type: integer
+            minimum: 0
+        - name: max_price
+          in: query
+          description: Максимальна ціна в копійках
+          schema:
+            type: integer
+        - name: in_stock
+          in: query
+          description: Лише товари в наявності
+          schema:
+            type: boolean
+        - name: q
+          in: query
+          description: Повнотекстовий пошук за назвою або складом
+          schema:
+            type: string
+            minLength: 2
+      responses:
+        '200':
+          description: Список товарів з пагінацією
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductListResponse'
+              example:
+                data:
+                  - id: 42
+                    name: "Нурофен 200мг таблетки №20"
+                    description: "Нестероїдний протизапальний препарат"
+                    category_id: 5
+                    price:
+                      amount: 8900
+                      currency: "UAH"
+                    in_stock: true
+                    stock_quantity: 150
+                    manufacturer: "Reckitt Benckiser"
+                    images:
+                      - "https://cdn.likiua.com/products/42/main.jpg"
+                    created_at: "2024-01-10T09:00:00Z"
+                pagination:
+                  page: 1
+                  page_size: 20
+                  total_items: 450
+                  total_pages: 23
+                  has_next: true
+                  has_prev: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+    post:
+      tags: [products]
+      summary: Створити новий товар
+      description: Створює новий товар у каталозі. Потребує авторизації адміністратора.
+      operationId: createProduct
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProductRequest'
+            example:
+              name: "Аспірин 500мг таблетки №20"
+              description: "Знеболюючий та жарознижуючий засіб"
+              category_id: 5
+              price:
+                amount: 6500
+                currency: "UAH"
+              stock_quantity: 200
+              manufacturer: "Bayer"
+      responses:
+        '201':
+          description: Товар створено
+          headers:
+            Location:
+              description: URL створеного товару
+              schema:
+                type: string
+                example: "/v1/products/101"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /products/{product_id}:
+    get:
+      tags: [products]
+      summary: Отримати товар за ID
+      description: Повертає детальну інформацію про один товар.
+      operationId: getProduct
+      parameters:
+        - name: product_id
+          in: path
+          required: true
+          description: Унікальний ідентифікатор товару
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Дані товару
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+              example:
+                id: 42
+                name: "Нурофен 200мг таблетки №20"
+                description: "Нестероїдний протизапальний препарат для зняття болю та жару"
+                category_id: 5
+                price:
+                  amount: 8900
+                  currency: "UAH"
+                manufacturer: "Reckitt Benckiser"
+                stock_quantity: 150
+                in_stock: true
+                images:
+                  - "https://cdn.likiua.com/products/42/main.jpg"
+                created_at: "2024-01-10T09:00:00Z"
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    patch:
+      tags: [products]
+      summary: Часткове оновлення товару
+      description: Оновлює окремі поля товару без зміни решти. Потребує авторизації.
+      operationId: patchProduct
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: product_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchProductRequest'
+            example:
+              stock_quantity: 200
+              in_stock: true
+      responses:
+        '200':
+          description: Товар оновлено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    delete:
+      tags: [products]
+      summary: Видалити товар
+      description: Видаляє товар з каталогу. Потребує авторизації адміністратора.
+      operationId: deleteProduct
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: product_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '204':
+          description: Товар видалено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /categories:
+    get:
+      tags: [categories]
+      summary: Отримати список категорій
+      description: |
+        Повертає ієрархічне дерево категорій товарів.
+        Категорії верхнього рівня містять вкладені підкатегорії.
+      operationId: listCategories
+      responses:
+        '200':
+          description: Список категорій
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Category'
+              example:
+                data:
+                  - id: 1
+                    name: "Ліки та профілактика"
+                    parent_id: null
+                    children:
+                      - id: 5
+                        name: "Знеболюючі"
+                        parent_id: 1
+                        children: []
+                      - id: 6
+                        name: "Антибіотики"
+                        parent_id: 1
+                        children: []
+
+  /categories/{category_id}/products:
+    get:
+      tags: [categories]
+      summary: Отримати товари категорії
+      description: Повертає список товарів, що належать до вказаної категорії.
+      operationId: listProductsByCategory
+      parameters:
+        - name: category_id
+          in: path
+          required: true
+          description: Унікальний ідентифікатор категорії
+          schema:
+            type: integer
+            minimum: 1
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+            minimum: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Список товарів категорії
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductListResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT токен, отриманий від Auth Service
+
+  schemas:
+    Product:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 42
+        name:
+          type: string
+          example: "Нурофен 200мг таблетки №20"
+        description:
+          type: string
+          example: "Нестероїдний протизапальний препарат для зняття болю та жару"
+        category_id:
+          type: integer
+          example: 5
+        price:
+          $ref: '#/components/schemas/Price'
+        manufacturer:
+          type: string
+          example: "Reckitt Benckiser"
+        stock_quantity:
+          type: integer
+          example: 150
+        in_stock:
+          type: boolean
+          example: true
+        images:
+          type: array
+          items:
+            type: string
+            format: uri
+          example:
+            - "https://cdn.likiua.com/products/42/main.jpg"
+        created_at:
+          type: string
+          format: date-time
+          example: "2024-01-10T09:00:00Z"
+
+    CreateProductRequest:
+      type: object
+      required: [name, category_id, price, stock_quantity, manufacturer]
+      properties:
+        name:
+          type: string
+          example: "Аспірин 500мг таблетки №20"
+        description:
+          type: string
+          example: "Знеболюючий та жарознижуючий засіб"
+        category_id:
+          type: integer
+          example: 5
+        price:
+          $ref: '#/components/schemas/Price'
+        manufacturer:
+          type: string
+          example: "Bayer"
+        stock_quantity:
+          type: integer
+          minimum: 0
+          example: 200
+
+    PatchProductRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          $ref: '#/components/schemas/Price'
+        stock_quantity:
+          type: integer
+          minimum: 0
+        in_stock:
+          type: boolean
+
+    Price:
+      type: object
+      description: Ціна у копійках + валюта
+      properties:
+        amount:
+          type: integer
+          description: Ціна в копійках (19900 = 199.00 грн)
+          example: 8900
+        currency:
+          type: string
+          example: "UAH"
+      required: [amount, currency]
+
+    ProductListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    Pagination:
+      type: object
+      properties:
+        page:
+          type: integer
+          example: 1
+        page_size:
+          type: integer
+          example: 20
+        total_items:
+          type: integer
+          example: 450
+        total_pages:
+          type: integer
+          example: 23
+        has_next:
+          type: boolean
+          example: true
+        has_prev:
+          type: boolean
+          example: false
+
+    Category:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 5
+        name:
+          type: string
+          example: "Знеболюючі"
+        parent_id:
+          type: integer
+          nullable: true
+          example: null
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/Category'
+
+    ApiError:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri
+          example: "https://likiua.com/errors/not-found"
+        title:
+          type: string
+          example: "Not Found"
+        status:
+          type: integer
+          example: 404
+        detail:
+          type: string
+          example: "Товар з ID 999 не знайдено"
+        instance:
+          type: string
+          example: "/v1/products/999"
+        request_id:
+          type: string
+          example: "req-7f8b9c2d-4e1a"
+
+  responses:
+    BadRequest:
+      description: Некоректний запит (невалідні параметри)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            type: "https://likiua.com/errors/bad-request"
+            title: "Bad Request"
+            status: 400
+            detail: "Параметр 'min_price' має бути цілим числом >= 0"
+            request_id: "req-abc123"
+
+    Unauthorized:
+      description: Відсутня або невалідна аутентифікація
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            type: "https://likiua.com/errors/unauthorized"
+            title: "Unauthorized"
+            status: 401
+            detail: "JWT токен відсутній або прострочений"
+            request_id: "req-def456"
+
+    Forbidden:
+      description: Недостатньо прав для виконання операції
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            type: "https://likiua.com/errors/forbidden"
+            title: "Forbidden"
+            status: 403
+            detail: "Тільки адміністратор може редагувати товари"
+            request_id: "req-ghi789"
+
+    NotFound:
+      description: Ресурс не знайдено
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            type: "https://likiua.com/errors/not-found"
+            title: "Not Found"
+            status: 404
+            detail: "Товар з ID 999 не знайдено"
+            request_id: "req-jkl012"
+
+    TooManyRequests:
+      description: Перевищено ліміт запитів
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Кількість секунд до наступного дозволеного запиту
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            type: "https://likiua.com/errors/rate-limit"
+            title: "Too Many Requests"
+            status: 429
+            detail: "Ліміт 100 запитів/хвилину перевищено. Спробуйте через 30 секунд"
+            request_id: "req-xyz789"
